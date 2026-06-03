@@ -1,0 +1,303 @@
+blueprint:
+  name: Smart Knob Hue Light Controller
+  description: >
+    Single press toggles a light. Double press switches between brightness and color temperature mode.
+    Rotation adjusts the selected mode. Remembers last brightness and color temperature using helpers.
+  domain: automation
+
+  input:
+    knob_device:
+      name: Smart knob device
+      selector:
+        device:
+          integration: mqtt
+
+    target_light:
+      name: Light
+      selector:
+        entity:
+          domain: light
+
+    mode_helper:
+      name: Mode helper
+      description: input_select with options brightness and color_temp
+      selector:
+        entity:
+          domain: input_select
+
+    brightness_helper:
+      name: Brightness memory helper
+      description: input_number, min 1, max 100
+      selector:
+        entity:
+          domain: input_number
+
+    color_temp_helper:
+      name: Color temperature memory helper
+      description: input_number, recommended min 2058, max 6500
+      selector:
+        entity:
+          domain: input_number
+
+    brightness_step:
+      name: Brightness step percent
+      default: 3
+      selector:
+        number:
+          min: 1
+          max: 20
+          step: 1
+          unit_of_measurement: "%"
+
+    color_temp_step:
+      name: Color temperature step
+      default: 150
+      selector:
+        number:
+          min: 50
+          max: 1000
+          step: 50
+          unit_of_measurement: K
+
+    min_color_temp:
+      name: Warmest color temperature
+      default: 2058
+      selector:
+        number:
+          min: 1500
+          max: 4000
+          step: 1
+          unit_of_measurement: K
+
+    max_color_temp:
+      name: Coolest color temperature
+      default: 6500
+      selector:
+        number:
+          min: 4000
+          max: 7000
+          step: 1
+          unit_of_measurement: K
+
+    transition_time:
+      name: Transition time
+      default: 0.25
+      selector:
+        number:
+          min: 0
+          max: 2
+          step: 0.05
+          unit_of_measurement: seconds
+
+triggers:
+  - trigger: device
+    domain: mqtt
+    device_id: !input knob_device
+    type: action
+    subtype: single
+    id: single_tap
+
+  - trigger: device
+    domain: mqtt
+    device_id: !input knob_device
+    type: action
+    subtype: double
+    id: double_tap
+
+  - trigger: device
+    domain: mqtt
+    device_id: !input knob_device
+    type: action
+    subtype: rotate_right
+    id: rotate_right
+
+  - trigger: device
+    domain: mqtt
+    device_id: !input knob_device
+    type: action
+    subtype: rotate_left
+    id: rotate_left
+
+conditions: []
+
+variables:
+  light_entity: !input target_light
+  mode_entity: !input mode_helper
+  brightness_entity: !input brightness_helper
+  color_temp_entity: !input color_temp_helper
+  brightness_step_value: !input brightness_step
+  color_temp_step_value: !input color_temp_step
+  min_color_temp_value: !input min_color_temp
+  max_color_temp_value: !input max_color_temp
+  transition_value: !input transition_time
+
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: single_tap
+          - condition: template
+            value_template: "{{ states(light_entity) == 'on' }}"
+        sequence:
+          - variables:
+              current_brightness: >
+                {{ ((state_attr(light_entity, 'brightness') | float(255) / 255) * 100) | round(0) | int }}
+              current_color_temp: >
+                {{ state_attr(light_entity, 'color_temp_kelvin') | float(states(color_temp_entity)) | round(0) | int }}
+
+          - action: input_number.set_value
+            target:
+              entity_id: !input brightness_helper
+            data:
+              value: "{{ current_brightness }}"
+
+          - action: input_number.set_value
+            target:
+              entity_id: !input color_temp_helper
+            data:
+              value: "{{ current_color_temp }}"
+
+          - action: light.turn_off
+            target:
+              entity_id: !input target_light
+            data:
+              transition: 0
+
+      - conditions:
+          - condition: trigger
+            id: single_tap
+          - condition: template
+            value_template: "{{ states(light_entity) == 'off' }}"
+        sequence:
+          - action: input_select.select_option
+            target:
+              entity_id: !input mode_helper
+            data:
+              option: brightness
+
+          - action: light.turn_on
+            target:
+              entity_id: !input target_light
+            data:
+              transition: "{{ transition_value }}"
+              brightness_pct: "{{ states(brightness_entity) | float(100) | round(0) | int }}"
+              color_temp_kelvin: "{{ states(color_temp_entity) | float(min_color_temp_value) | round(0) | int }}"
+
+      - conditions:
+          - condition: trigger
+            id: double_tap
+        sequence:
+          - choose:
+              - conditions:
+                  - condition: template
+                    value_template: "{{ states(mode_entity) == 'brightness' }}"
+                sequence:
+                  - action: input_select.select_option
+                    target:
+                      entity_id: !input mode_helper
+                    data:
+                      option: color_temp
+            default:
+              - action: input_select.select_option
+                target:
+                  entity_id: !input mode_helper
+                data:
+                  option: brightness
+
+      - conditions:
+          - condition: trigger
+            id: rotate_right
+          - condition: template
+            value_template: "{{ states(mode_entity) == 'brightness' }}"
+        sequence:
+          - variables:
+              current_brightness: >
+                {{ ((state_attr(light_entity, 'brightness') | float(states(brightness_entity) | float(100) * 2.55) / 255) * 100) | round(0) | int }}
+              new_brightness: >
+                {{ [current_brightness + brightness_step_value, 100] | min | round(0) | int }}
+
+          - action: input_number.set_value
+            target:
+              entity_id: !input brightness_helper
+            data:
+              value: "{{ new_brightness }}"
+
+          - action: light.turn_on
+            target:
+              entity_id: !input target_light
+            data:
+              brightness_pct: "{{ new_brightness }}"
+              transition: "{{ transition_value }}"
+
+      - conditions:
+          - condition: trigger
+            id: rotate_left
+          - condition: template
+            value_template: "{{ states(mode_entity) == 'brightness' }}"
+        sequence:
+          - variables:
+              current_brightness: >
+                {{ ((state_attr(light_entity, 'brightness') | float(states(brightness_entity) | float(100) * 2.55) / 255) * 100) | round(0) | int }}
+              new_brightness: >
+                {{ [current_brightness - brightness_step_value, 1] | max | round(0) | int }}
+
+          - action: input_number.set_value
+            target:
+              entity_id: !input brightness_helper
+            data:
+              value: "{{ new_brightness }}"
+
+          - action: light.turn_on
+            target:
+              entity_id: !input target_light
+            data:
+              brightness_pct: "{{ new_brightness }}"
+              transition: "{{ transition_value }}"
+
+      - conditions:
+          - condition: trigger
+            id: rotate_right
+          - condition: template
+            value_template: "{{ states(mode_entity) == 'color_temp' }}"
+        sequence:
+          - variables:
+              new_color_temp: >
+                {{ [states(color_temp_entity) | float(min_color_temp_value) + color_temp_step_value, max_color_temp_value] | min | round(0) | int }}
+
+          - action: input_number.set_value
+            target:
+              entity_id: !input color_temp_helper
+            data:
+              value: "{{ new_color_temp }}"
+
+          - action: light.turn_on
+            target:
+              entity_id: !input target_light
+            data:
+              color_temp_kelvin: "{{ new_color_temp }}"
+              transition: "{{ transition_value }}"
+
+      - conditions:
+          - condition: trigger
+            id: rotate_left
+          - condition: template
+            value_template: "{{ states(mode_entity) == 'color_temp' }}"
+        sequence:
+          - variables:
+              new_color_temp: >
+                {{ [states(color_temp_entity) | float(min_color_temp_value) - color_temp_step_value, min_color_temp_value] | max | round(0) | int }}
+
+          - action: input_number.set_value
+            target:
+              entity_id: !input color_temp_helper
+            data:
+              value: "{{ new_color_temp }}"
+
+          - action: light.turn_on
+            target:
+              entity_id: !input target_light
+            data:
+              color_temp_kelvin: "{{ new_color_temp }}"
+              transition: "{{ transition_value }}"
+
+mode: restart
